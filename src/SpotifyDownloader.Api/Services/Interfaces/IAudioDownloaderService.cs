@@ -14,6 +14,8 @@ public interface IAudioDownloaderService
 {
     ToolsHealthStatus CheckToolsAvailability();
 
+    IReadOnlyList<string> GetRecentAttemptErrors();
+
     Task<AudioDownloadResult> DownloadTrackAsync(
         DownloadTrackItem track,
         string destinationDirectory,

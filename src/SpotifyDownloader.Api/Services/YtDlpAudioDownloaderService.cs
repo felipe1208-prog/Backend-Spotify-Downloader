@@ -17,6 +17,8 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
 
     private readonly DownloaderOptions _options;
     private readonly ILogger<YtDlpAudioDownloaderService> _logger;
+    private readonly List<string> _recentErrors = [];
+    private readonly object _errorsLock = new();
     private ToolsHealthStatus? _cachedToolsHealth;
     private string? _cachedCookiesPath;
 
@@ -49,6 +51,37 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
         return status;
     }
 
+    public IReadOnlyList<string> GetRecentAttemptErrors()
+    {
+        lock (_errorsLock)
+        {
+            return _recentErrors.ToList();
+        }
+    }
+
+    private void RecordAttemptError(string attemptName, string trackTitle, string error)
+    {
+        string compact = (error ?? string.Empty)
+            .Replace('\r', ' ')
+            .Replace('\n', ' ')
+            .Trim();
+
+        if (compact.Length > 300)
+        {
+            compact = compact[..300];
+        }
+
+        string entry = $"[{attemptName}] {trackTitle}: {compact}";
+        lock (_errorsLock)
+        {
+            _recentErrors.Insert(0, entry);
+            if (_recentErrors.Count > 12)
+            {
+                _recentErrors.RemoveRange(12, _recentErrors.Count - 12);
+            }
+        }
+    }
+
     public async Task<AudioDownloadResult> DownloadTrackAsync(
         DownloadTrackItem track,
         string destinationDirectory,
@@ -73,20 +106,30 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
         string cleanQuery = $"{track.Artist} - {track.Title}";
 
         string? cookiesPath = ResolveCookiesFilePath();
+        bool hasCookies = !string.IsNullOrEmpty(cookiesPath);
 
-        var attempts = new List<(string Name, string Query, string? ExtractorArgs, bool IsYouTube)>
-        {
-            ("YouTube móvil/VR", $"ytsearch1:{cleanQuery} audio", "youtube:player_client=android_vr,ios", true),
-            ("YouTube estándar", $"ytsearch1:{cleanQuery} audio", null, true),
-            ("YouTube TV", $"ytsearch1:{cleanQuery} audio", "youtube:player_client=tv_embedded,mweb", true),
-            ("SoundCloud", $"scsearch1:{cleanQuery}", null, false)
-        };
+        var attempts = hasCookies
+            ? new List<(string Name, string Query, string? ExtractorArgs, bool IsYouTube, bool UseCookies)>
+            {
+                ("YouTube con sesión", $"ytsearch3:{cleanQuery} audio", null, true, true),
+                ("YouTube TV con sesión", $"ytsearch3:{cleanQuery} audio", "youtube:player_client=tv,web", true, true),
+                ("YouTube móvil/VR", $"ytsearch3:{cleanQuery} audio", "youtube:player_client=android_vr,ios", true, false),
+                ("SoundCloud", $"scsearch3:{cleanQuery}", null, false, false)
+            }
+            : new List<(string Name, string Query, string? ExtractorArgs, bool IsYouTube, bool UseCookies)>
+            {
+                ("YouTube móvil/VR", $"ytsearch3:{cleanQuery} audio", "youtube:player_client=android_vr,ios", true, false),
+                ("YouTube estándar", $"ytsearch3:{cleanQuery} audio", null, true, false),
+                ("YouTube TV", $"ytsearch3:{cleanQuery} audio", "youtube:player_client=tv,web", true, false),
+                ("SoundCloud", $"scsearch3:{cleanQuery}", null, false, false)
+            };
 
-        string lastError = string.Empty;
+        bool youtubeBotBlocked = false;
 
         for (int attemptIndex = 0; attemptIndex < attempts.Count; attemptIndex++)
         {
-            (string attemptName, string searchQuery, string? extractorArgs, bool isYouTubeAttempt) = attempts[attemptIndex];
+            (string attemptName, string searchQuery, string? extractorArgs, bool isYouTubeAttempt, bool useCookies) =
+                attempts[attemptIndex];
             cancellationToken.ThrowIfCancellationRequested();
             CleanupPartialFiles(destinationDirectory, filePrefix);
 
@@ -101,7 +144,7 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
                 outputTemplate,
                 extractorArgs,
                 isYouTubeAttempt,
-                cookiesPath,
+                useCookies ? cookiesPath : null,
                 tools,
                 cancellationToken);
 
@@ -120,16 +163,22 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
                 }
             }
 
-            lastError = error;
+            if (isYouTubeAttempt &&
+                (error.Contains("Sign in to confirm", StringComparison.OrdinalIgnoreCase) ||
+                 error.Contains("not a bot", StringComparison.OrdinalIgnoreCase)))
+            {
+                youtubeBotBlocked = true;
+            }
+
+            RecordAttemptError(attemptName, track.Title, error);
             _logger.LogWarning(
                 "Intento ({Attempt}) falló para {Title}: {Error}",
                 attemptName,
                 track.Title,
-                lastError);
+                error);
         }
 
-        if (lastError.Contains("Sign in to confirm", StringComparison.OrdinalIgnoreCase) ||
-            lastError.Contains("not a bot", StringComparison.OrdinalIgnoreCase))
+        if (youtubeBotBlocked)
         {
             throw new InvalidOperationException(
                 $"YouTube pidió verificación anti-bot para \"{track.Title}\".");
@@ -182,6 +231,8 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
         startInfo.ArgumentList.Add("--no-playlist");
         startInfo.ArgumentList.Add("--no-warnings");
         startInfo.ArgumentList.Add("--newline");
+        startInfo.ArgumentList.Add("--max-downloads");
+        startInfo.ArgumentList.Add("1");
         startInfo.ArgumentList.Add("--retries");
         startInfo.ArgumentList.Add("2");
         startInfo.ArgumentList.Add("--fragment-retries");
@@ -191,7 +242,7 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
         startInfo.ArgumentList.Add("--match-filter");
         startInfo.ArgumentList.Add("duration < 900");
 
-        if (tools.DenoAvailable)
+        if (isYouTubeAttempt && tools.DenoAvailable)
         {
             startInfo.ArgumentList.Add("--js-runtimes");
             startInfo.ArgumentList.Add("deno");
@@ -243,7 +294,9 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
             await process.WaitForExitAsync(timeoutCts.Token);
             await stdOutTask;
             string stdErr = await stdErrTask;
-            return (process.ExitCode == 0, stdErr);
+            // yt-dlp devuelve 101 al detenerse exactamente al alcanzar --max-downloads 1.
+            bool ok = process.ExitCode == 0 || process.ExitCode == 101;
+            return (ok, stdErr);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {

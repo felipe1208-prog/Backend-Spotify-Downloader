@@ -43,6 +43,16 @@ public class DownloadsController : ControllerBase
         });
     }
 
+    [HttpGet("diagnostics")]
+    public IActionResult Diagnostics()
+    {
+        return Ok(new
+        {
+            tools = _audioDownloader.CheckToolsAvailability(),
+            recentErrors = _audioDownloader.GetRecentAttemptErrors()
+        });
+    }
+
     [HttpPost("jobs")]
     public async Task<ActionResult<DownloadJobStatusDto>> CreateJob(
         [FromBody] CreateDownloadJobRequest request,
