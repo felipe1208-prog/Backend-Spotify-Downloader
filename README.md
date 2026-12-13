@@ -93,6 +93,18 @@ dotnet run --project src/SpotifyDownloader.Api/SpotifyDownloader.Api.csproj --la
 
 ---
 
+## Despliegue en la nube (Docker / Render)
+
+El repositorio incluye [Dockerfile](./Dockerfile) (con .NET 10, `ffmpeg`, `python3` y `yt-dlp`) y [render.yaml](./render.yaml) para desplegar gratis en **Render**:
+
+1. Crea un **Web Service** (o **Blueprint**) en Render conectando `felipe1208-prog/Backend-Spotify-Downloader` (`Docker`, plan `Free`).
+2. Configura las variables de entorno en Render:
+   - `Spotify__ClientId` y `Spotify__ClientSecret` (opcional, recomendado para playlists de más de 100 canciones)
+   - `Downloader__MaxConcurrentTracks=1`
+   - `CORS_ALLOWED_ORIGINS` (si deseas agregar más orígenes además de los incluidos en `appsettings.json`)
+
+---
+
 ## Integración Continua (CI)
 
 Cada `push` o `pull_request` hacia `main` ejecuta automáticamente [`.github/workflows/ci.yml`](./.github/workflows/ci.yml):

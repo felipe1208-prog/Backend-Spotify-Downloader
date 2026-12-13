@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: backend-spotify-downloader
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/downloads/health
+    envVars:
+      - key: ASPNETCORE_ENVIRONMENT
+        value: Production
+      - key: Downloader__MaxConcurrentTracks
+        value: "1"
+      - key: Downloader__FileRetentionMinutes
+        value: "15"
+      - key: Spotify__ClientId
+        sync: false
+      - key: Spotify__ClientSecret
+        sync: false
