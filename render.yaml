@@ -12,6 +12,8 @@ services:
         value: "1"
       - key: Downloader__FileRetentionMinutes
         value: "15"
+      - key: Downloader__PreferSoundCloudFirst
+        value: "true"
       - key: Spotify__ClientId
         sync: false
       - key: Spotify__ClientSecret

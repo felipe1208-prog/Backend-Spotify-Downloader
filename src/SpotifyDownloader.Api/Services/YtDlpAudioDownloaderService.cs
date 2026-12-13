@@ -107,28 +107,34 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
 
         string? cookiesPath = ResolveCookiesFilePath();
         bool hasCookies = !string.IsNullOrEmpty(cookiesPath);
+        bool preferSoundCloud =
+            _options.PreferSoundCloudFirst ||
+            !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("RENDER"));
 
-        var attempts = hasCookies
-            ? new List<(string Name, string Query, string? ExtractorArgs, bool IsYouTube, bool UseCookies)>
+        int minDuration = track.DurationMs is > 0 and < 65000 ? 15 : 60;
+        string scMatchFilter = $"duration > {minDuration} & duration < 900";
+        string ytMatchFilter = "duration < 900";
+
+        var attempts = preferSoundCloud
+            ? new List<(string Name, string Query, string? ExtractorArgs, bool IsYouTube, bool UseCookies, string MatchFilter)>
             {
-                ("YouTube con sesión", $"ytsearch3:{cleanQuery} audio", null, true, true),
-                ("YouTube TV con sesión", $"ytsearch3:{cleanQuery} audio", "youtube:player_client=tv,web", true, true),
-                ("YouTube móvil/VR", $"ytsearch3:{cleanQuery} audio", "youtube:player_client=android_vr,ios", true, false),
-                ("SoundCloud", $"scsearch3:{cleanQuery}", null, false, false)
+                ("SoundCloud", $"scsearch5:{cleanQuery}", null, false, false, scMatchFilter),
+                ("SoundCloud alternativo", $"scsearch5:{track.Title} {track.Artist}", null, false, false, scMatchFilter),
+                ("YouTube respaldo", $"ytsearch1:{cleanQuery} audio", null, true, hasCookies, ytMatchFilter),
+                ("YouTube móvil respaldo", $"ytsearch1:{cleanQuery} audio", "youtube:player_client=android_vr,ios", true, false, ytMatchFilter)
             }
-            : new List<(string Name, string Query, string? ExtractorArgs, bool IsYouTube, bool UseCookies)>
+            : new List<(string Name, string Query, string? ExtractorArgs, bool IsYouTube, bool UseCookies, string MatchFilter)>
             {
-                ("YouTube móvil/VR", $"ytsearch3:{cleanQuery} audio", "youtube:player_client=android_vr,ios", true, false),
-                ("YouTube estándar", $"ytsearch3:{cleanQuery} audio", null, true, false),
-                ("YouTube TV", $"ytsearch3:{cleanQuery} audio", "youtube:player_client=tv,web", true, false),
-                ("SoundCloud", $"scsearch3:{cleanQuery}", null, false, false)
+                ("YouTube estándar", $"ytsearch2:{cleanQuery} audio", null, true, hasCookies, ytMatchFilter),
+                ("YouTube móvil/VR", $"ytsearch2:{cleanQuery} audio", "youtube:player_client=android_vr,ios", true, false, ytMatchFilter),
+                ("SoundCloud", $"scsearch5:{cleanQuery}", null, false, false, scMatchFilter)
             };
 
         bool youtubeBotBlocked = false;
 
         for (int attemptIndex = 0; attemptIndex < attempts.Count; attemptIndex++)
         {
-            (string attemptName, string searchQuery, string? extractorArgs, bool isYouTubeAttempt, bool useCookies) =
+            (string attemptName, string searchQuery, string? extractorArgs, bool isYouTubeAttempt, bool useCookies, string matchFilter) =
                 attempts[attemptIndex];
             cancellationToken.ThrowIfCancellationRequested();
             CleanupPartialFiles(destinationDirectory, filePrefix);
@@ -143,6 +149,7 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
                 searchQuery,
                 outputTemplate,
                 extractorArgs,
+                matchFilter,
                 isYouTubeAttempt,
                 useCookies ? cookiesPath : null,
                 tools,
@@ -213,6 +220,7 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
         string searchQuery,
         string outputTemplate,
         string? extractorArgs,
+        string matchFilter,
         bool isYouTubeAttempt,
         string? cookiesPath,
         ToolsHealthStatus tools,
@@ -240,7 +248,7 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
         startInfo.ArgumentList.Add("--socket-timeout");
         startInfo.ArgumentList.Add("20");
         startInfo.ArgumentList.Add("--match-filter");
-        startInfo.ArgumentList.Add("duration < 900");
+        startInfo.ArgumentList.Add(matchFilter);
 
         if (isYouTubeAttempt && tools.DenoAvailable)
         {
