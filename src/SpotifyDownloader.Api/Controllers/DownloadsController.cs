@@ -37,7 +37,9 @@ public class DownloadsController : ControllerBase
         {
             status = "ok",
             ytDlpAvailable = tools.YtDlpAvailable,
-            ffmpegAvailable = tools.FfmpegAvailable
+            ffmpegAvailable = tools.FfmpegAvailable,
+            denoAvailable = tools.DenoAvailable,
+            cookiesConfigured = tools.CookiesConfigured
         });
     }
 

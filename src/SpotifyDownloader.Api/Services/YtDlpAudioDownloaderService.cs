@@ -18,6 +18,7 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
     private readonly DownloaderOptions _options;
     private readonly ILogger<YtDlpAudioDownloaderService> _logger;
     private ToolsHealthStatus? _cachedToolsHealth;
+    private string? _cachedCookiesPath;
 
     public YtDlpAudioDownloaderService(
         IOptions<DownloaderOptions> options,
@@ -29,14 +30,16 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
 
     public ToolsHealthStatus CheckToolsAvailability()
     {
-        if (_cachedToolsHealth is { YtDlpAvailable: true, FfmpegAvailable: true })
+        if (_cachedToolsHealth is { YtDlpAvailable: true, FfmpegAvailable: true, DenoAvailable: true })
         {
             return _cachedToolsHealth;
         }
 
         bool ytDlpOk = CanExecuteTool(_options.YtDlpPath, "--version");
         bool ffmpegOk = CanExecuteTool(_options.FfmpegPath, "-version");
-        var status = new ToolsHealthStatus(ytDlpOk, ffmpegOk);
+        bool denoOk = CanExecuteTool(_options.DenoPath, "--version");
+        bool cookiesConfigured = !string.IsNullOrWhiteSpace(_options.YoutubeCookiesBase64);
+        var status = new ToolsHealthStatus(ytDlpOk, ffmpegOk, denoOk, cookiesConfigured);
 
         if (status.YtDlpAvailable)
         {
@@ -69,18 +72,21 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
         string outputTemplate = Path.Combine(destinationDirectory, $"{filePrefix}{safeBaseName}.%(ext)s");
         string cleanQuery = $"{track.Artist} - {track.Title}";
 
-        var attempts = new List<(string Name, string Query, string? ExtractorArgs)>
+        string? cookiesPath = ResolveCookiesFilePath();
+
+        var attempts = new List<(string Name, string Query, string? ExtractorArgs, bool IsYouTube)>
         {
-            ("YouTube estándar", $"ytsearch1:{cleanQuery} audio", null),
-            ("YouTube cliente alternativo", $"ytsearch1:{cleanQuery} audio", "youtube:player_client=android_vr,tv"),
-            ("SoundCloud", $"scsearch1:{cleanQuery}", null)
+            ("YouTube móvil/VR", $"ytsearch1:{cleanQuery} audio", "youtube:player_client=android_vr,ios", true),
+            ("YouTube estándar", $"ytsearch1:{cleanQuery} audio", null, true),
+            ("YouTube TV", $"ytsearch1:{cleanQuery} audio", "youtube:player_client=tv_embedded,mweb", true),
+            ("SoundCloud", $"scsearch1:{cleanQuery}", null, false)
         };
 
         string lastError = string.Empty;
 
         for (int attemptIndex = 0; attemptIndex < attempts.Count; attemptIndex++)
         {
-            (string attemptName, string searchQuery, string? extractorArgs) = attempts[attemptIndex];
+            (string attemptName, string searchQuery, string? extractorArgs, bool isYouTubeAttempt) = attempts[attemptIndex];
             cancellationToken.ThrowIfCancellationRequested();
             CleanupPartialFiles(destinationDirectory, filePrefix);
 
@@ -94,7 +100,9 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
                 searchQuery,
                 outputTemplate,
                 extractorArgs,
-                tools.FfmpegAvailable,
+                isYouTubeAttempt,
+                cookiesPath,
+                tools,
                 cancellationToken);
 
             if (success)
@@ -118,6 +126,13 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
                 attemptName,
                 track.Title,
                 lastError);
+        }
+
+        if (lastError.Contains("Sign in to confirm", StringComparison.OrdinalIgnoreCase) ||
+            lastError.Contains("not a bot", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"YouTube pidió verificación anti-bot para \"{track.Title}\".");
         }
 
         throw new InvalidOperationException($"No pudimos descargar \"{track.Title}\".");
@@ -149,7 +164,9 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
         string searchQuery,
         string outputTemplate,
         string? extractorArgs,
-        bool useMp3Conversion,
+        bool isYouTubeAttempt,
+        string? cookiesPath,
+        ToolsHealthStatus tools,
         CancellationToken cancellationToken)
     {
         var startInfo = new ProcessStartInfo
@@ -161,6 +178,7 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
             CreateNoWindow = true
         };
 
+        startInfo.ArgumentList.Add("-4");
         startInfo.ArgumentList.Add("--no-playlist");
         startInfo.ArgumentList.Add("--no-warnings");
         startInfo.ArgumentList.Add("--newline");
@@ -173,13 +191,27 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
         startInfo.ArgumentList.Add("--match-filter");
         startInfo.ArgumentList.Add("duration < 900");
 
+        if (tools.DenoAvailable)
+        {
+            startInfo.ArgumentList.Add("--js-runtimes");
+            startInfo.ArgumentList.Add("deno");
+            startInfo.ArgumentList.Add("--remote-components");
+            startInfo.ArgumentList.Add("ejs:github");
+        }
+
+        if (isYouTubeAttempt && !string.IsNullOrEmpty(cookiesPath))
+        {
+            startInfo.ArgumentList.Add("--cookies");
+            startInfo.ArgumentList.Add(cookiesPath);
+        }
+
         if (!string.IsNullOrWhiteSpace(extractorArgs))
         {
             startInfo.ArgumentList.Add("--extractor-args");
             startInfo.ArgumentList.Add(extractorArgs);
         }
 
-        if (useMp3Conversion)
+        if (tools.FfmpegAvailable)
         {
             startInfo.ArgumentList.Add("-x");
             startInfo.ArgumentList.Add("--audio-format");
@@ -311,6 +343,33 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
         {
             _logger.LogWarning(ex, "No se pudo ejecutar {Tool}.", executablePath);
             return false;
+        }
+    }
+
+    private string? ResolveCookiesFilePath()
+    {
+        if (string.IsNullOrWhiteSpace(_options.YoutubeCookiesBase64))
+        {
+            return null;
+        }
+
+        if (!string.IsNullOrEmpty(_cachedCookiesPath) && File.Exists(_cachedCookiesPath))
+        {
+            return _cachedCookiesPath;
+        }
+
+        try
+        {
+            byte[] decoded = Convert.FromBase64String(_options.YoutubeCookiesBase64.Trim());
+            string cookiesPath = Path.Combine(Path.GetTempPath(), "spotify-downloader-yt-cookies.txt");
+            File.WriteAllBytes(cookiesPath, decoded);
+            _cachedCookiesPath = cookiesPath;
+            return _cachedCookiesPath;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "No se pudo decodificar YoutubeCookiesBase64.");
+            return null;
         }
     }
 

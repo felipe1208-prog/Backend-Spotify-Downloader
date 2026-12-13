@@ -4,7 +4,11 @@ namespace SpotifyDownloader.Api.Services.Interfaces;
 
 public record AudioDownloadResult(string FilePath, string FileName, string ContentType);
 
-public record ToolsHealthStatus(bool YtDlpAvailable, bool FfmpegAvailable);
+public record ToolsHealthStatus(
+    bool YtDlpAvailable,
+    bool FfmpegAvailable,
+    bool DenoAvailable = false,
+    bool CookiesConfigured = false);
 
 public interface IAudioDownloaderService
 {

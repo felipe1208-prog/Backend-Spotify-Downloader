@@ -6,6 +6,8 @@ public class DownloaderOptions
 
     public string YtDlpPath { get; set; } = "yt-dlp";
     public string FfmpegPath { get; set; } = "ffmpeg";
+    public string DenoPath { get; set; } = "deno";
+    public string YoutubeCookiesBase64 { get; set; } = string.Empty;
     public string TempDirectory { get; set; } = string.Empty;
     public int FileRetentionMinutes { get; set; } = 30;
     public int MaxConcurrentTracks { get; set; } = 2;
