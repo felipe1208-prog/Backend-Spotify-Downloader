@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Globalization;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Options;
 using SpotifyDownloader.Api.Models;
 using SpotifyDownloader.Api.Options;
@@ -9,6 +11,10 @@ namespace SpotifyDownloader.Api.Services;
 
 public class YtDlpAudioDownloaderService : IAudioDownloaderService
 {
+    private static readonly Regex DownloadPercentRegex = new(
+        @"\[download\]\s+(\d+(?:\.\d+)?)%",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
     private readonly DownloaderOptions _options;
     private readonly ILogger<YtDlpAudioDownloaderService> _logger;
     private ToolsHealthStatus? _cachedToolsHealth;
@@ -72,12 +78,19 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
 
         string lastError = string.Empty;
 
-        foreach ((string attemptName, string searchQuery, string? extractorArgs) in attempts)
+        for (int attemptIndex = 0; attemptIndex < attempts.Count; attemptIndex++)
         {
+            (string attemptName, string searchQuery, string? extractorArgs) = attempts[attemptIndex];
             cancellationToken.ThrowIfCancellationRequested();
             CleanupPartialFiles(destinationDirectory, filePrefix);
 
+            track.ProgressPercent = 8;
+            track.StageText = attemptIndex == 0
+                ? "Buscando audio..."
+                : $"Probando respaldo ({attemptName})...";
+
             (bool success, string error) = await RunYtDlpAttemptAsync(
+                track,
                 searchQuery,
                 outputTemplate,
                 extractorArgs,
@@ -110,7 +123,29 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
         throw new InvalidOperationException($"No pudimos descargar \"{track.Title}\".");
     }
 
+    public static bool TryParseDownloadPercent(string? line, out double percent)
+    {
+        percent = 0;
+        if (string.IsNullOrWhiteSpace(line))
+        {
+            return false;
+        }
+
+        Match match = DownloadPercentRegex.Match(line);
+        if (!match.Success)
+        {
+            return false;
+        }
+
+        return double.TryParse(
+            match.Groups[1].Value,
+            NumberStyles.Float,
+            CultureInfo.InvariantCulture,
+            out percent);
+    }
+
     private async Task<(bool Success, string Error)> RunYtDlpAttemptAsync(
+        DownloadTrackItem track,
         string searchQuery,
         string outputTemplate,
         string? extractorArgs,
@@ -128,6 +163,7 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
 
         startInfo.ArgumentList.Add("--no-playlist");
         startInfo.ArgumentList.Add("--no-warnings");
+        startInfo.ArgumentList.Add("--newline");
         startInfo.ArgumentList.Add("--retries");
         startInfo.ArgumentList.Add("2");
         startInfo.ArgumentList.Add("--fragment-retries");
@@ -167,20 +203,47 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(120));
 
-        Task<string> stdOutTask = process.StandardOutput.ReadToEndAsync(timeoutCts.Token);
+        Task stdOutTask = ReadOutputWithProgressAsync(process.StandardOutput, track, timeoutCts.Token);
         Task<string> stdErrTask = process.StandardError.ReadToEndAsync(timeoutCts.Token);
 
         try
         {
             await process.WaitForExitAsync(timeoutCts.Token);
+            await stdOutTask;
             string stdErr = await stdErrTask;
-            _ = await stdOutTask;
             return (process.ExitCode == 0, stdErr);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             try { process.Kill(entireProcessTree: true); } catch { }
             return (false, "Tiempo agotado descargando la canción.");
+        }
+    }
+
+    private static async Task ReadOutputWithProgressAsync(
+        StreamReader reader,
+        DownloadTrackItem track,
+        CancellationToken cancellationToken)
+    {
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            string? line = await reader.ReadLineAsync(cancellationToken);
+            if (line is null)
+            {
+                break;
+            }
+
+            if (TryParseDownloadPercent(line, out double pct))
+            {
+                track.ProgressPercent = Math.Clamp(15 + (int)Math.Round(pct * 0.63), 15, 78);
+                track.StageText = "Descargando audio...";
+            }
+            else if (line.Contains("[ExtractAudio]", StringComparison.OrdinalIgnoreCase) ||
+                     line.Contains("[ffmpeg]", StringComparison.OrdinalIgnoreCase))
+            {
+                track.ProgressPercent = 85;
+                track.StageText = "Convirtiendo a MP3...";
+            }
         }
     }
 

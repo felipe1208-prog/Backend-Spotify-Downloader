@@ -192,6 +192,8 @@ public class DownloadsController : ControllerBase
                 Title = t.Title,
                 Artist = t.Artist,
                 Status = t.Status.ToString(),
+                ProgressPercent = t.ProgressPercent,
+                StageText = t.StageText,
                 FileName = t.FileName,
                 ErrorMessage = t.ErrorMessage
             }).ToList()

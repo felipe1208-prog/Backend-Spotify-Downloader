@@ -6,6 +6,8 @@ public class DownloadTrackStatusDto
     public string Title { get; set; } = string.Empty;
     public string Artist { get; set; } = string.Empty;
     public string Status { get; set; } = string.Empty;
+    public int ProgressPercent { get; set; }
+    public string StageText { get; set; } = string.Empty;
     public string? FileName { get; set; }
     public string? ErrorMessage { get; set; }
 }

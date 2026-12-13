@@ -1,4 +1,5 @@
 using SpotifyDownloader.Api.Models;
+using SpotifyDownloader.Api.Services;
 
 namespace SpotifyDownloader.Api.Tests;
 
@@ -89,5 +90,21 @@ public class DownloadJobTests
         job.TouchPoll();
 
         Assert.True(job.LastPolledAtUtc > oldTimestamp);
+    }
+
+    [Theory]
+    [InlineData("[download]  45.2% of 3.50MiB at 1.20MiB/s ETA 00:02", true, 45.2)]
+    [InlineData("[download] 100% of 4.10MiB", true, 100.0)]
+    [InlineData("[ExtractAudio] Destination: song.mp3", false, 0.0)]
+    [InlineData("", false, 0.0)]
+    public void TryParseDownloadPercent_ParsesYtDlpProgressLines(
+        string line,
+        bool expectedSuccess,
+        double expectedPercent)
+    {
+        bool ok = YtDlpAudioDownloaderService.TryParseDownloadPercent(line, out double percent);
+
+        Assert.Equal(expectedSuccess, ok);
+        Assert.Equal(expectedPercent, percent, precision: 2);
     }
 }

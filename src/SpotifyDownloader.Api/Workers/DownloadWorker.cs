@@ -151,6 +151,8 @@ public class DownloadWorker : BackgroundService
                 }
 
                 track.Status = TrackDownloadStatus.Downloading;
+                track.ProgressPercent = 5;
+                track.StageText = "Iniciando...";
                 AudioDownloadResult result = await _audioDownloader.DownloadTrackAsync(
                     track,
                     job.WorkingDirectory,
@@ -159,15 +161,21 @@ public class DownloadWorker : BackgroundService
                 track.FilePath = result.FilePath;
                 track.FileName = result.FileName;
                 track.ContentType = result.ContentType;
+                track.ProgressPercent = 92;
+                track.StageText = "Lista para guardar";
                 track.Status = TrackDownloadStatus.Completed;
             }
             catch (OperationCanceledException) when (job.Cancellation.IsCancellationRequested)
             {
+                track.ProgressPercent = 0;
+                track.StageText = string.Empty;
                 track.Status = TrackDownloadStatus.Cancelled;
             }
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {
                 _logger.LogWarning(ex, "Error descargando canción {Title}", track.Title);
+                track.ProgressPercent = 0;
+                track.StageText = string.Empty;
                 track.Status = TrackDownloadStatus.Failed;
                 track.ErrorMessage = ex.Message;
             }
