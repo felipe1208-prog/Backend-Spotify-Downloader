@@ -35,4 +35,45 @@ public class DownloadJobTests
 
         Assert.Equal(75, job.ProgressPercent);
     }
+
+    [Theory]
+    [InlineData(50, 50, 1)]
+    [InlineData(51, 50, 2)]
+    [InlineData(350, 50, 7)]
+    public void TotalBatches_CalculatesExpectedBatchCount(
+        int trackCount,
+        int batchSize,
+        int expectedBatches)
+    {
+        var job = new DownloadJob
+        {
+            BatchSize = batchSize,
+            Tracks = Enumerable.Range(1, trackCount)
+                .Select(i => new DownloadTrackItem { Id = i.ToString() })
+                .ToList()
+        };
+
+        Assert.Equal(expectedBatches, job.TotalBatches);
+    }
+
+    [Fact]
+    public void EstimatedRemainingSeconds_IncludesFutureBatchPauses_AndZeroWhenCompleted()
+    {
+        var job = new DownloadJob
+        {
+            BatchSize = 50,
+            PauseSecondsBetweenBatches = 15,
+            CurrentBatch = 1,
+            Status = JobStatus.Processing,
+            Tracks = Enumerable.Range(1, 101)
+                .Select(i => new DownloadTrackItem { Id = i.ToString(), Status = TrackDownloadStatus.Pending })
+                .ToList()
+        };
+
+        // 101 canciones * 10s + 2 pausas futuras * 15s = 1040s
+        Assert.Equal(1040, job.EstimatedRemainingSeconds);
+
+        job.Status = JobStatus.Completed;
+        Assert.Equal(0, job.EstimatedRemainingSeconds);
+    }
 }

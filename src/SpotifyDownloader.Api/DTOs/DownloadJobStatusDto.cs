@@ -16,5 +16,10 @@ public class DownloadJobStatusDto
     public string FolderName { get; set; } = string.Empty;
     public string Status { get; set; } = string.Empty;
     public int ProgressPercent { get; set; }
+    public int CurrentBatch { get; set; }
+    public int TotalBatches { get; set; }
+    public bool IsPausedBetweenBatches { get; set; }
+    public int BatchPauseRemainingSeconds { get; set; }
+    public int EstimatedRemainingSeconds { get; set; }
     public List<DownloadTrackStatusDto> Tracks { get; set; } = [];
 }

@@ -9,4 +9,6 @@ public class DownloaderOptions
     public string TempDirectory { get; set; } = string.Empty;
     public int FileRetentionMinutes { get; set; } = 30;
     public int MaxConcurrentTracks { get; set; } = 2;
+    public int BatchSize { get; set; } = 50;
+    public int PauseSecondsBetweenBatches { get; set; } = 15;
 }

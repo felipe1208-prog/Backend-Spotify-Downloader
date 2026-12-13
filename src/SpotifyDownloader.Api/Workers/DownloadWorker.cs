@@ -54,67 +54,42 @@ public class DownloadWorker : BackgroundService
         }
 
         job.Status = JobStatus.Processing;
+        job.ProcessingStartedAtUtc = DateTime.UtcNow;
+
         int maxConcurrency = Math.Clamp(_options.MaxConcurrentTracks, 1, 4);
+        int batchSize = Math.Max(1, job.BatchSize);
+        int pauseSeconds = Math.Clamp(job.PauseSecondsBetweenBatches, 0, 120);
+
         using var semaphore = new SemaphoreSlim(maxConcurrency);
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
             stoppingToken,
             job.Cancellation.Token);
 
-        IEnumerable<Task> tasks = job.Tracks.Select(async track =>
+        DownloadTrackItem[][] batches = job.Tracks.Chunk(batchSize).ToArray();
+
+        for (int batchIndex = 0; batchIndex < batches.Length; batchIndex++)
         {
-            try
+            if (linkedCts.Token.IsCancellationRequested)
             {
-                await semaphore.WaitAsync(linkedCts.Token);
-            }
-            catch (OperationCanceledException)
-            {
-                if (job.Cancellation.IsCancellationRequested &&
-                    track.Status is TrackDownloadStatus.Pending or TrackDownloadStatus.Downloading)
-                {
-                    track.Status = TrackDownloadStatus.Cancelled;
-                }
-                return;
+                break;
             }
 
-            try
-            {
-                if (linkedCts.Token.IsCancellationRequested)
-                {
-                    if (track.Status is TrackDownloadStatus.Pending or TrackDownloadStatus.Downloading)
-                    {
-                        track.Status = TrackDownloadStatus.Cancelled;
-                    }
-                    return;
-                }
+            job.CurrentBatch = batchIndex + 1;
+            job.IsPausedBetweenBatches = false;
+            job.BatchPauseRemainingSeconds = 0;
 
-                track.Status = TrackDownloadStatus.Downloading;
-                AudioDownloadResult result = await _audioDownloader.DownloadTrackAsync(
-                    track,
-                    job.WorkingDirectory,
-                    linkedCts.Token);
+            DownloadTrackItem[] batchTracks = batches[batchIndex];
+            await ProcessBatchAsync(job, batchTracks, semaphore, linkedCts.Token, stoppingToken);
 
-                track.FilePath = result.FilePath;
-                track.FileName = result.FileName;
-                track.ContentType = result.ContentType;
-                track.Status = TrackDownloadStatus.Completed;
-            }
-            catch (OperationCanceledException) when (job.Cancellation.IsCancellationRequested)
+            bool hasNextBatch = batchIndex < batches.Length - 1;
+            if (hasNextBatch && !linkedCts.Token.IsCancellationRequested && pauseSeconds > 0)
             {
-                track.Status = TrackDownloadStatus.Cancelled;
+                await RunBatchCooldownAsync(job, pauseSeconds, linkedCts.Token);
             }
-            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
-            {
-                _logger.LogWarning(ex, "Error descargando canción {Title}", track.Title);
-                track.Status = TrackDownloadStatus.Failed;
-                track.ErrorMessage = ex.Message;
-            }
-            finally
-            {
-                semaphore.Release();
-            }
-        });
+        }
 
-        await Task.WhenAll(tasks);
+        job.IsPausedBetweenBatches = false;
+        job.BatchPauseRemainingSeconds = 0;
 
         if (job.Cancellation.IsCancellationRequested)
         {
@@ -139,5 +114,95 @@ public class DownloadWorker : BackgroundService
             (> 0, > 0) => JobStatus.CompletedWithErrors,
             _ => JobStatus.Failed
         };
+    }
+
+    private async Task ProcessBatchAsync(
+        DownloadJob job,
+        DownloadTrackItem[] batchTracks,
+        SemaphoreSlim semaphore,
+        CancellationToken linkedToken,
+        CancellationToken stoppingToken)
+    {
+        IEnumerable<Task> tasks = batchTracks.Select(async track =>
+        {
+            try
+            {
+                await semaphore.WaitAsync(linkedToken);
+            }
+            catch (OperationCanceledException)
+            {
+                if (job.Cancellation.IsCancellationRequested &&
+                    track.Status is TrackDownloadStatus.Pending or TrackDownloadStatus.Downloading)
+                {
+                    track.Status = TrackDownloadStatus.Cancelled;
+                }
+                return;
+            }
+
+            try
+            {
+                if (linkedToken.IsCancellationRequested)
+                {
+                    if (track.Status is TrackDownloadStatus.Pending or TrackDownloadStatus.Downloading)
+                    {
+                        track.Status = TrackDownloadStatus.Cancelled;
+                    }
+                    return;
+                }
+
+                track.Status = TrackDownloadStatus.Downloading;
+                AudioDownloadResult result = await _audioDownloader.DownloadTrackAsync(
+                    track,
+                    job.WorkingDirectory,
+                    linkedToken);
+
+                track.FilePath = result.FilePath;
+                track.FileName = result.FileName;
+                track.ContentType = result.ContentType;
+                track.Status = TrackDownloadStatus.Completed;
+            }
+            catch (OperationCanceledException) when (job.Cancellation.IsCancellationRequested)
+            {
+                track.Status = TrackDownloadStatus.Cancelled;
+            }
+            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+            {
+                _logger.LogWarning(ex, "Error descargando canción {Title}", track.Title);
+                track.Status = TrackDownloadStatus.Failed;
+                track.ErrorMessage = ex.Message;
+            }
+            finally
+            {
+                semaphore.Release();
+            }
+        });
+
+        await Task.WhenAll(tasks);
+    }
+
+    private static async Task RunBatchCooldownAsync(
+        DownloadJob job,
+        int pauseSeconds,
+        CancellationToken cancellationToken)
+    {
+        job.IsPausedBetweenBatches = true;
+
+        for (int remaining = pauseSeconds; remaining > 0; remaining--)
+        {
+            job.BatchPauseRemainingSeconds = remaining;
+
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
+                job.TotalPauseSecondsElapsed++;
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+        }
+
+        job.IsPausedBetweenBatches = false;
+        job.BatchPauseRemainingSeconds = 0;
     }
 }

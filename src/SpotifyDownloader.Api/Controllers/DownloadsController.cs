@@ -59,6 +59,8 @@ public class DownloadsController : ControllerBase
             JobId = jobId,
             FolderName = FileNameSanitizer.Sanitize(request.FolderName, "Descargas Spotify"),
             WorkingDirectory = workingDir,
+            BatchSize = Math.Max(1, _options.BatchSize),
+            PauseSecondsBetweenBatches = Math.Max(0, _options.PauseSecondsBetweenBatches),
             Tracks = request.Tracks.Select(t => new DownloadTrackItem
             {
                 Id = t.Id,
@@ -175,6 +177,11 @@ public class DownloadsController : ControllerBase
             FolderName = job.FolderName,
             Status = job.Status.ToString(),
             ProgressPercent = job.ProgressPercent,
+            CurrentBatch = job.CurrentBatch,
+            TotalBatches = job.TotalBatches,
+            IsPausedBetweenBatches = job.IsPausedBetweenBatches,
+            BatchPauseRemainingSeconds = job.BatchPauseRemainingSeconds,
+            EstimatedRemainingSeconds = job.EstimatedRemainingSeconds,
             Tracks = job.Tracks.Select(t => new DownloadTrackStatusDto
             {
                 Id = t.Id,
