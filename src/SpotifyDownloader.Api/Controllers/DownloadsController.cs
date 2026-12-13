@@ -86,6 +86,7 @@ public class DownloadsController : ControllerBase
             return NotFound(new { message = "No encontramos ese trabajo de descarga." });
         }
 
+        job.TouchPoll();
         return Ok(MapToDto(job));
     }
 
@@ -169,14 +170,17 @@ public class DownloadsController : ControllerBase
         return NoContent();
     }
 
-    private static DownloadJobStatusDto MapToDto(DownloadJob job)
+    private DownloadJobStatusDto MapToDto(DownloadJob job)
     {
+        int queuePosition = CalculateQueuePosition(job);
+
         return new DownloadJobStatusDto
         {
             JobId = job.JobId,
             FolderName = job.FolderName,
             Status = job.Status.ToString(),
             ProgressPercent = job.ProgressPercent,
+            QueuePosition = queuePosition,
             CurrentBatch = job.CurrentBatch,
             TotalBatches = job.TotalBatches,
             IsPausedBetweenBatches = job.IsPausedBetweenBatches,
@@ -192,5 +196,21 @@ public class DownloadsController : ControllerBase
                 ErrorMessage = t.ErrorMessage
             }).ToList()
         };
+    }
+
+    private int CalculateQueuePosition(DownloadJob job)
+    {
+        if (job.Status != JobStatus.Queued)
+        {
+            return 0;
+        }
+
+        IEnumerable<DownloadJob> allJobs = _jobStore.GetAll();
+        bool hasProcessingJob = allJobs.Any(j => j.Status == JobStatus.Processing);
+        int queuedAheadOrSelf = allJobs.Count(j =>
+            j.Status == JobStatus.Queued &&
+            j.CreatedAtUtc <= job.CreatedAtUtc);
+
+        return queuedAheadOrSelf + (hasProcessingJob ? 1 : 0);
     }
 }

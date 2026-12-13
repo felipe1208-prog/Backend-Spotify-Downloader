@@ -132,6 +132,10 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
         startInfo.ArgumentList.Add("2");
         startInfo.ArgumentList.Add("--fragment-retries");
         startInfo.ArgumentList.Add("2");
+        startInfo.ArgumentList.Add("--socket-timeout");
+        startInfo.ArgumentList.Add("20");
+        startInfo.ArgumentList.Add("--match-filter");
+        startInfo.ArgumentList.Add("duration < 900");
 
         if (!string.IsNullOrWhiteSpace(extractorArgs))
         {
@@ -145,7 +149,7 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
             startInfo.ArgumentList.Add("--audio-format");
             startInfo.ArgumentList.Add("mp3");
             startInfo.ArgumentList.Add("--audio-quality");
-            startInfo.ArgumentList.Add("0");
+            startInfo.ArgumentList.Add("192K");
         }
         else
         {
@@ -160,14 +164,24 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
         using var process = new Process { StartInfo = startInfo };
         process.Start();
 
-        Task<string> stdOutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
-        Task<string> stdErrTask = process.StandardError.ReadToEndAsync(cancellationToken);
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(120));
 
-        await process.WaitForExitAsync(cancellationToken);
-        string stdErr = await stdErrTask;
-        _ = await stdOutTask;
+        Task<string> stdOutTask = process.StandardOutput.ReadToEndAsync(timeoutCts.Token);
+        Task<string> stdErrTask = process.StandardError.ReadToEndAsync(timeoutCts.Token);
 
-        return (process.ExitCode == 0, stdErr);
+        try
+        {
+            await process.WaitForExitAsync(timeoutCts.Token);
+            string stdErr = await stdErrTask;
+            _ = await stdOutTask;
+            return (process.ExitCode == 0, stdErr);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            try { process.Kill(entireProcessTree: true); } catch { }
+            return (false, "Tiempo agotado descargando la canción.");
+        }
     }
 
     private static void CleanupPartialFiles(string destinationDirectory, string filePrefix)

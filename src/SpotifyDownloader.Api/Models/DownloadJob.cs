@@ -6,10 +6,16 @@ public class DownloadJob
     public string FolderName { get; set; } = string.Empty;
     public string WorkingDirectory { get; set; } = string.Empty;
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+    public DateTime LastPolledAtUtc { get; set; } = DateTime.UtcNow;
     public DateTime? ProcessingStartedAtUtc { get; set; }
     public JobStatus Status { get; set; } = JobStatus.Queued;
     public List<DownloadTrackItem> Tracks { get; set; } = [];
     public CancellationTokenSource Cancellation { get; } = new();
+
+    public void TouchPoll()
+    {
+        LastPolledAtUtc = DateTime.UtcNow;
+    }
 
     public int BatchSize { get; set; } = 50;
     public int PauseSecondsBetweenBatches { get; set; } = 15;

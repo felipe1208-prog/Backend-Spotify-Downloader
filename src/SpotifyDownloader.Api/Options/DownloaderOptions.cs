@@ -11,4 +11,5 @@ public class DownloaderOptions
     public int MaxConcurrentTracks { get; set; } = 2;
     public int BatchSize { get; set; } = 50;
     public int PauseSecondsBetweenBatches { get; set; } = 15;
+    public int ClientAbandonTimeoutMinutes { get; set; } = 5;
 }

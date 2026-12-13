@@ -25,7 +25,7 @@ public class JobCleanupWorker : BackgroundService
     {
         while (!stoppingToken.IsCancellationRequested)
         {
-            await Task.Delay(TimeSpan.FromMinutes(5), stoppingToken);
+            await Task.Delay(TimeSpan.FromMinutes(1), stoppingToken);
             CleanupExpiredJobs();
         }
     }
@@ -34,11 +34,30 @@ public class JobCleanupWorker : BackgroundService
     {
         int retentionMinutes = Math.Max(5, _options.FileRetentionMinutes);
         DateTime cutoff = DateTime.UtcNow.AddMinutes(-retentionMinutes);
+        DateTime abandonCutoff = DateTime.UtcNow.AddMinutes(-Math.Max(2, _options.ClientAbandonTimeoutMinutes));
 
         foreach (DownloadJob job in _jobStore.GetAll())
         {
             if (job.Status is JobStatus.Queued or JobStatus.Processing)
             {
+                if (job.LastPolledAtUtc < abandonCutoff)
+                {
+                    _logger.LogWarning(
+                        "Cancelando trabajo abandonado {JobId} por falta de actividad del cliente.",
+                        job.JobId);
+
+                    job.Cancellation.Cancel();
+                    foreach (DownloadTrackItem track in job.Tracks)
+                    {
+                        if (track.Status is TrackDownloadStatus.Pending or TrackDownloadStatus.Downloading)
+                        {
+                            track.Status = TrackDownloadStatus.Cancelled;
+                        }
+                    }
+
+                    job.Status = JobStatus.Cancelled;
+                }
+
                 continue;
             }
 

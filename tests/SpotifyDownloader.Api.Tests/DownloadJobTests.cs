@@ -76,4 +76,18 @@ public class DownloadJobTests
         job.Status = JobStatus.Completed;
         Assert.Equal(0, job.EstimatedRemainingSeconds);
     }
+
+    [Fact]
+    public void TouchPoll_UpdatesLastPolledAtUtc()
+    {
+        DateTime oldTimestamp = DateTime.UtcNow.AddMinutes(-10);
+        var job = new DownloadJob
+        {
+            LastPolledAtUtc = oldTimestamp
+        };
+
+        job.TouchPoll();
+
+        Assert.True(job.LastPolledAtUtc > oldTimestamp);
+    }
 }
