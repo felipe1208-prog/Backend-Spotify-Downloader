@@ -11,6 +11,7 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
 {
     private readonly DownloaderOptions _options;
     private readonly ILogger<YtDlpAudioDownloaderService> _logger;
+    private ToolsHealthStatus? _cachedToolsHealth;
 
     public YtDlpAudioDownloaderService(
         IOptions<DownloaderOptions> options,
@@ -22,9 +23,21 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
 
     public ToolsHealthStatus CheckToolsAvailability()
     {
+        if (_cachedToolsHealth is { YtDlpAvailable: true, FfmpegAvailable: true })
+        {
+            return _cachedToolsHealth;
+        }
+
         bool ytDlpOk = CanExecuteTool(_options.YtDlpPath, "--version");
         bool ffmpegOk = CanExecuteTool(_options.FfmpegPath, "-version");
-        return new ToolsHealthStatus(ytDlpOk, ffmpegOk);
+        var status = new ToolsHealthStatus(ytDlpOk, ffmpegOk);
+
+        if (status.YtDlpAvailable)
+        {
+            _cachedToolsHealth = status;
+        }
+
+        return status;
     }
 
     public async Task<AudioDownloadResult> DownloadTrackAsync(
@@ -177,7 +190,7 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
         }
     }
 
-    private static bool CanExecuteTool(string executablePath, string versionArg)
+    private bool CanExecuteTool(string executablePath, string versionArg)
     {
         try
         {
@@ -195,10 +208,31 @@ public class YtDlpAudioDownloaderService : IAudioDownloaderService
             };
 
             process.Start();
-            return process.WaitForExit(3000) && process.ExitCode == 0;
+            Task<string> stdOutTask = process.StandardOutput.ReadToEndAsync();
+            Task<string> stdErrTask = process.StandardError.ReadToEndAsync();
+
+            bool exited = process.WaitForExit(15000);
+            if (!exited)
+            {
+                try { process.Kill(entireProcessTree: true); } catch { }
+                _logger.LogWarning("Tiempo agotado verificando {Tool}.", executablePath);
+                return false;
+            }
+
+            string err = stdErrTask.GetAwaiter().GetResult();
+            _ = stdOutTask.GetAwaiter().GetResult();
+
+            if (process.ExitCode != 0)
+            {
+                _logger.LogWarning("{Tool} devolvió código {Code}: {Error}", executablePath, process.ExitCode, err);
+                return false;
+            }
+
+            return true;
         }
-        catch
+        catch (Exception ex)
         {
+            _logger.LogWarning(ex, "No se pudo ejecutar {Tool}.", executablePath);
             return false;
         }
     }
