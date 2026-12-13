@@ -1,0 +1,30 @@
+# Resultados de compilación
+bin/
+obj/
+out/
+publish/
+
+# Visual Studio / Rider / VS Code
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Archivos de configuración o secretos locales
+appsettings.Local.json
+appsettings.*.Local.json
+.env
+
+# Logs y temporales
+*.log
+logs/
+TestResults/
+*.trx
+*.coverage
+
+# Sistema operativo
+.DS_Store
+Thumbs.db

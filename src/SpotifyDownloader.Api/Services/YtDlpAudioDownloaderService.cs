@@ -1,0 +1,217 @@
+using System.Diagnostics;
+using Microsoft.Extensions.Options;
+using SpotifyDownloader.Api.Models;
+using SpotifyDownloader.Api.Options;
+using SpotifyDownloader.Api.Services.Interfaces;
+using SpotifyDownloader.Api.Utils;
+
+namespace SpotifyDownloader.Api.Services;
+
+public class YtDlpAudioDownloaderService : IAudioDownloaderService
+{
+    private readonly DownloaderOptions _options;
+    private readonly ILogger<YtDlpAudioDownloaderService> _logger;
+
+    public YtDlpAudioDownloaderService(
+        IOptions<DownloaderOptions> options,
+        ILogger<YtDlpAudioDownloaderService> logger)
+    {
+        _options = options.Value;
+        _logger = logger;
+    }
+
+    public ToolsHealthStatus CheckToolsAvailability()
+    {
+        bool ytDlpOk = CanExecuteTool(_options.YtDlpPath, "--version");
+        bool ffmpegOk = CanExecuteTool(_options.FfmpegPath, "-version");
+        return new ToolsHealthStatus(ytDlpOk, ffmpegOk);
+    }
+
+    public async Task<AudioDownloadResult> DownloadTrackAsync(
+        DownloadTrackItem track,
+        string destinationDirectory,
+        CancellationToken cancellationToken)
+    {
+        Directory.CreateDirectory(destinationDirectory);
+
+        ToolsHealthStatus tools = CheckToolsAvailability();
+        if (!tools.YtDlpAvailable)
+        {
+            throw new InvalidOperationException(
+                "No encontramos la herramienta yt-dlp en el servidor para descargar el audio.");
+        }
+
+        string safeBaseName = FileNameSanitizer.Sanitize(
+            $"{track.Artist} - {track.Title}",
+            track.Id);
+
+        string safeId = FileNameSanitizer.Sanitize(track.Id, Guid.NewGuid().ToString("N"));
+        string filePrefix = $"{safeId}_";
+        string outputTemplate = Path.Combine(destinationDirectory, $"{filePrefix}{safeBaseName}.%(ext)s");
+        string cleanQuery = $"{track.Artist} - {track.Title}";
+
+        var attempts = new List<(string Name, string Query, string? ExtractorArgs)>
+        {
+            ("YouTube estándar", $"ytsearch1:{cleanQuery} audio", null),
+            ("YouTube cliente alternativo", $"ytsearch1:{cleanQuery} audio", "youtube:player_client=android_vr,tv"),
+            ("SoundCloud", $"scsearch1:{cleanQuery}", null)
+        };
+
+        string lastError = string.Empty;
+
+        foreach ((string attemptName, string searchQuery, string? extractorArgs) in attempts)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            CleanupPartialFiles(destinationDirectory, filePrefix);
+
+            (bool success, string error) = await RunYtDlpAttemptAsync(
+                searchQuery,
+                outputTemplate,
+                extractorArgs,
+                tools.FfmpegAvailable,
+                cancellationToken);
+
+            if (success)
+            {
+                string? generatedFile = Directory
+                    .GetFiles(destinationDirectory, $"{filePrefix}*")
+                    .FirstOrDefault(f => !f.EndsWith(".part", StringComparison.OrdinalIgnoreCase));
+
+                if (!string.IsNullOrEmpty(generatedFile) && File.Exists(generatedFile))
+                {
+                    string extension = Path.GetExtension(generatedFile).ToLowerInvariant();
+                    string finalFileName = $"{safeBaseName}{extension}";
+                    string contentType = ResolveContentType(extension);
+                    return new AudioDownloadResult(generatedFile, finalFileName, contentType);
+                }
+            }
+
+            lastError = error;
+            _logger.LogWarning(
+                "Intento ({Attempt}) falló para {Title}: {Error}",
+                attemptName,
+                track.Title,
+                lastError);
+        }
+
+        throw new InvalidOperationException($"No pudimos descargar \"{track.Title}\".");
+    }
+
+    private async Task<(bool Success, string Error)> RunYtDlpAttemptAsync(
+        string searchQuery,
+        string outputTemplate,
+        string? extractorArgs,
+        bool useMp3Conversion,
+        CancellationToken cancellationToken)
+    {
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = _options.YtDlpPath,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+
+        startInfo.ArgumentList.Add("--no-playlist");
+        startInfo.ArgumentList.Add("--no-warnings");
+        startInfo.ArgumentList.Add("--retries");
+        startInfo.ArgumentList.Add("2");
+        startInfo.ArgumentList.Add("--fragment-retries");
+        startInfo.ArgumentList.Add("2");
+
+        if (!string.IsNullOrWhiteSpace(extractorArgs))
+        {
+            startInfo.ArgumentList.Add("--extractor-args");
+            startInfo.ArgumentList.Add(extractorArgs);
+        }
+
+        if (useMp3Conversion)
+        {
+            startInfo.ArgumentList.Add("-x");
+            startInfo.ArgumentList.Add("--audio-format");
+            startInfo.ArgumentList.Add("mp3");
+            startInfo.ArgumentList.Add("--audio-quality");
+            startInfo.ArgumentList.Add("0");
+        }
+        else
+        {
+            startInfo.ArgumentList.Add("-f");
+            startInfo.ArgumentList.Add("bestaudio[ext=m4a]/bestaudio");
+        }
+
+        startInfo.ArgumentList.Add("-o");
+        startInfo.ArgumentList.Add(outputTemplate);
+        startInfo.ArgumentList.Add(searchQuery);
+
+        using var process = new Process { StartInfo = startInfo };
+        process.Start();
+
+        Task<string> stdOutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
+        Task<string> stdErrTask = process.StandardError.ReadToEndAsync(cancellationToken);
+
+        await process.WaitForExitAsync(cancellationToken);
+        string stdErr = await stdErrTask;
+        _ = await stdOutTask;
+
+        return (process.ExitCode == 0, stdErr);
+    }
+
+    private static void CleanupPartialFiles(string destinationDirectory, string filePrefix)
+    {
+        if (!Directory.Exists(destinationDirectory))
+        {
+            return;
+        }
+
+        foreach (string file in Directory.GetFiles(destinationDirectory, $"{filePrefix}*"))
+        {
+            try
+            {
+                File.Delete(file);
+            }
+            catch
+            {
+                // Ignorar si el sistema operativo aún libera el archivo.
+            }
+        }
+    }
+
+    private static bool CanExecuteTool(string executablePath, string versionArg)
+    {
+        try
+        {
+            using var process = new Process
+            {
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = executablePath,
+                    Arguments = versionArg,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                }
+            };
+
+            process.Start();
+            return process.WaitForExit(3000) && process.ExitCode == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string ResolveContentType(string extension)
+    {
+        return extension switch
+        {
+            ".mp3" => "audio/mpeg",
+            ".m4a" => "audio/mp4",
+            ".webm" => "audio/webm",
+            ".ogg" or ".opus" => "audio/ogg",
+            _ => "application/octet-stream"
+        };
+    }
+}
